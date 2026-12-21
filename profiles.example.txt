@@ -1,0 +1,5 @@
+# Create a UTF-8 file named profiles.txt in this directory.
+# Paste one complete link per line. Lines starting with # are comments.
+# The examples below use fictional credentials. Keep your own links private.
+# vless://00000000-0000-4000-8000-000000000001@vpn.example:443?security=tls&type=tcp&sni=vpn.example
+# hy2://demo%40pass@vpn.example:443/?sni=vpn.example

@@ -1,0 +1,71 @@
+name: Test and release
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install host and ARM emulation dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends luajit libluajit-5.1-dev lua-filesystem lua-socket lua-dkjson libssl-dev pkg-config qemu-user
+      - name: Unit tests
+        run: |
+          luajit tests/profiles.lua
+          luajit tests/ui.lua
+      - name: Assemble and verify Kindle ZIP
+        run: |
+          python3 scripts/package.py
+          (cd dist && sha256sum -c *.sha256)
+          python3 scripts/package.py --verify dist/koreader-xray-kindle-armv7.zip
+          echo "XRAY=$(python3 scripts/package.py --native linux-64)" >> "$GITHUB_ENV"
+      - name: Check profiles against the pinned Xray release
+        run: luajit tests/configs.lua "$XRAY"
+      - name: Prepare the KOReader networking stack
+        run: python3 scripts/test_stack.py
+      - name: Test OPDS over VLESS and Hysteria 2 on Linux
+        run: python3 tests/integration.py "$XRAY"
+      - name: Test OPDS with the shipped ARMv7 client under QEMU
+        run: python3 tests/integration.py "$XRAY" --arm
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: kindle-armv7
+          path: |
+            dist/koreader-xray-kindle-armv7.zip
+            dist/koreader-xray-kindle-armv7.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: kindle-armv7
+      - name: Publish tested files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c koreader-xray-kindle-armv7.zip.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "KOReader Xray $GITHUB_REF_NAME · Kindle ARMv7" \
+            --notes "Download **koreader-xray-kindle-armv7.zip**. It includes the plugin and a prebuilt Xray executable for Kindle. [Installation guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md) · [Profile reference](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/profiles.md)" \
+            koreader-xray-kindle-armv7.zip koreader-xray-kindle-armv7.zip.sha256

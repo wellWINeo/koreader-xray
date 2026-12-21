@@ -1,0 +1,11 @@
+.DS_Store
+.cache/
+build/
+dist/
+__pycache__/
+*.pyc
+*.zip
+*.pem
+*.key
+profiles.txt
+xray.koplugin/bin/
