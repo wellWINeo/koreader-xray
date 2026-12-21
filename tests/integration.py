@@ -1,6 +1,6 @@
 """All listeners are on IPv4 loopback. Only the test peer can reach the mock feed."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -26,7 +26,7 @@ class Catalog(BaseHTTPRequestHandler):
         if self.path != "/feed" or self.headers["Host"] not in ("opds.invalid", "opds.invalid:443"):
             return self.send_error(404)
         self.server.requests += 1
-        body = b"<feed>through-xray</feed>"
+        body = f"<feed>{self.server.protocol}</feed>".encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/atom+xml")
         self.send_header("Content-Length", str(len(body)))
@@ -44,7 +44,7 @@ def certificate(work):
 
 
 @contextmanager
-def peer(work, native, target, cert, key):
+def peer(work, native, targets, cert, key):
     with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
         tcp.bind((HOST, 0))
         udp.bind((HOST, 0))
@@ -52,20 +52,24 @@ def peer(work, native, target, cert, key):
     tls = {"certificates": [{"certificateFile": str(cert), "keyFile": str(key)}]}
     config = {
         "inbounds": [
-            {"protocol": "vless", "listen": HOST, "port": vport,
+            {"tag": "vless", "protocol": "vless", "listen": HOST, "port": vport,
              "settings": {"decryption": "none", "users": [{"id": UUID}]},
              "streamSettings": {"security": "tls", "network": "raw", "tlsSettings": tls}},
-            {"protocol": "hysteria", "listen": HOST, "port": hport,
+            {"tag": "hysteria", "protocol": "hysteria", "listen": HOST, "port": hport,
              "settings": {"version": 2, "users": [{"auth": "test@pass"}]},
              "streamSettings": {"network": "hysteria", "security": "tls",
                                 "tlsSettings": dict(tls, alpn=["h3"]),
                                 "hysteriaSettings": {"version": 2}}},
         ],
-        "outbounds": [{"protocol": "freedom", "settings": {
+        # Different feed contents prove that the correct inbound carried each request.
+        "routing": {"rules": [
+            {"inboundTag": [name], "outboundTag": name + "-feed"} for name in targets
+        ]},
+        "outbounds": [{"tag": name + "-feed", "protocol": "freedom", "settings": {
             "redirect": f"{HOST}:{target}",
             "finalRules": [{"action": "allow", "network": "tcp", "ip": [HOST], "port": target},
                            {"action": "block"}],
-        }}],
+        }} for name, target in targets.items()],
     }
     filename = work / "peer.json"
     filename.write_text(json.dumps(config))
@@ -111,30 +115,34 @@ def run(work, native, arm):
         shutil.copyfile(native, exe)
         exe.chmod(0o644)  # exercise the MTP / no-execute fallback
     cert, key, pin = certificate(work)
-    with ThreadingHTTPServer((HOST, 0), Catalog) as origin:
-        origin.requests = 0
+    with ExitStack() as stack:
+        origins = {}
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert, key)
-        origin.socket = ctx.wrap_socket(origin.socket, server_side=True)
-        threading.Thread(target=origin.serve_forever, daemon=True).start()
-        try:
-            with peer(work, native, origin.server_port, cert, key) as (vport, hport):
-                path = work / "koreader/settings/xray/profiles.txt"
-                path.write_text(
-                    f"vless://{UUID}@{HOST}:{vport}?security=tls&sni=opds.invalid&pcs={pin}\n"
-                    f"hy2://test%40pass@{HOST}:{hport}/?sni=opds.invalid&pinSHA256={pin}\n")
-                env = dict(os.environ, LUA_PATH=f"{ROOT}/.cache/koreader/?.lua;;",
-                           LUA_CPATH=f"{ROOT}/.cache/koreader/?.so;" + os.getenv("LUA_CPATH", ";;"))
-                try:
-                    subprocess.run(["luajit", ROOT / "tests/integration.lua"], cwd=work, env=env,
-                                   timeout=75, check=True)
-                except subprocess.SubprocessError:
-                    if arm and (work / "arm.log").exists():
-                        print((work / "arm.log").read_text()[-2000:])
-                    raise
-                assert origin.requests == 4, "unexpected origin request count"
-        finally:
-            origin.shutdown()
+        for name in ("vless", "hysteria"):
+            origin = stack.enter_context(ThreadingHTTPServer((HOST, 0), Catalog))
+            origin.protocol, origin.requests = name, 0
+            origin.socket = ctx.wrap_socket(origin.socket, server_side=True)
+            threading.Thread(target=origin.serve_forever, daemon=True).start()
+            stack.callback(origin.shutdown)
+            origins[name] = origin
+        targets = {name: origin.server_port for name, origin in origins.items()}
+        with peer(work, native, targets, cert, key) as (vport, hport):
+            path = work / "koreader/settings/xray/profiles.txt"
+            path.write_text(
+                f"vless://{UUID}@{HOST}:{vport}?security=tls&sni=opds.invalid&pcs={pin}\n"
+                f"hy2://test%40pass@{HOST}:{hport}/?sni=opds.invalid&pinSHA256={pin}\n")
+            env = dict(os.environ, LUA_PATH=f"{ROOT}/.cache/koreader/?.lua;;",
+                       LUA_CPATH=f"{ROOT}/.cache/koreader/?.so;" + os.getenv("LUA_CPATH", ";;"))
+            try:
+                subprocess.run(["luajit", ROOT / "tests/integration.lua"], cwd=work, env=env,
+                               timeout=75, check=True)
+            except subprocess.SubprocessError:
+                if arm and (work / "arm.log").exists():
+                    print((work / "arm.log").read_text()[-2000:])
+                raise
+            for name, origin in origins.items():
+                assert origin.requests == 2, f"unexpected request count for {name}"
 
 
 if __name__ == "__main__":

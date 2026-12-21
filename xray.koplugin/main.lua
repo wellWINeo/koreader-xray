@@ -17,6 +17,33 @@ local function message(value)
     UIManager:show(InfoMessage:new{ text = value })
 end
 
+-- Read in bounded chunks so a malformed line cannot exhaust Kindle memory.
+-- Keep enough extra bytes for a UTF-8 BOM and a CRLF split across reads.
+local function lineReader(file)
+    local buffer, eof = "", false
+    return function()
+        local overflow = false
+        while true do
+            local newline = buffer:find("\n", 1, true)
+            if newline or eof then
+                if not newline and buffer == "" and not overflow then return nil end
+                local line = newline and buffer:sub(1, newline - 1) or buffer
+                buffer = newline and buffer:sub(newline + 1) or ""
+                if overflow then return false end
+                return (line:gsub("\r$", ""))
+            end
+            if #buffer > profiles.max_line_bytes + 4 then
+                overflow, buffer = true, ""
+            end
+            local chunk, err = file:read(4096)
+            if err then return nil, err end
+            if chunk then buffer = buffer .. chunk else eof = true end
+        end
+    end
+end
+
+local protocol_names = { vless = "VLESS", hysteria = "Hysteria 2" }
+
 local function reload()
     local old_uri = selected and selected.uri
     entries, selected = {}, nil
@@ -27,9 +54,10 @@ local function reload()
     end
     local invalid = {}
     local line_number = 0
+    local nextLine = lineReader(file)
     while true do
-        local line, read_error = file:read("*l")
-        if not line then
+        local line, read_error = nextLine()
+        if line == nil then
             if read_error then
                 file:close()
                 entries, selected = {}, nil
@@ -39,17 +67,21 @@ local function reload()
             break
         end
         line_number = line_number + 1
-        if line_number == 1 then line = line:gsub("^\239\187\191", "") end
-        local uri = line:match("^%s*(.-)%s*$")
-        if uri ~= "" and uri:sub(1, 1) ~= "#" then
-            local ok, outbound = pcall(profiles.parse, uri)
-            if ok and outbound then
-                local protocol = uri:match("^([^:]+)"):lower() == "vless" and "VLESS" or "Hysteria 2"
-                local item = { uri = uri, label = string.format("#%d · %s", line_number, protocol) }
-                table.insert(entries, item)
-                if old_uri == uri then selected = item end
-            else
-                table.insert(invalid, tostring(line_number))
+        if line and line_number == 1 then line = line:gsub("^\239\187\191", "") end
+        if not line or #line > profiles.max_line_bytes then
+            table.insert(invalid, tostring(line_number))
+        else
+            local uri = line:match("^%s*(.-)%s*$")
+            if uri ~= "" and uri:sub(1, 1) ~= "#" then
+                local outbound = profiles.parse(uri)
+                if outbound then
+                    local label = string.format("#%d · %s", line_number, protocol_names[outbound.protocol])
+                    local item = { uri = uri, label = label }
+                    table.insert(entries, item)
+                    if old_uri == uri then selected = item end
+                else
+                    table.insert(invalid, tostring(line_number))
+                end
             end
         end
     end
@@ -77,19 +109,29 @@ local function monitor()
     UIManager:scheduleIn(10, monitor)
 end
 
+local stopping, notify_on_resume
 local function stop()
     local ok, err = runtime.stop()
     releaseProxy()
     UIManager:unschedule(monitor)
+    UIManager:unschedule(stop)
+    stopping = not ok and runtime.running()
+    if stopping then UIManager:scheduleIn(10, stop) end
     last_error = err
     return ok, err
 end
 
 local function start()
     if not selected or runtime.running() then return end
+    -- A child may have exited since the menu was drawn.
+    UIManager:unschedule(monitor)
+    UIManager:unschedule(stop)
+    releaseProxy()
+    stopping, notify_on_resume = false, false
     -- KOReader's NetworkMgr:setHTTPProxy also writes the proxy to disk.
     local ok, err = runtime.start(selected.uri)
     if not ok then
+        if runtime.running() then stop() end
         last_error = err or "Could not start Xray."
         message(last_error)
         return
@@ -144,22 +186,19 @@ function Xray:addToMainMenu(menu_items)
                     return items
                 end,
             },
+            -- KOReader caches the labels while a menu is open. Keep each
+            -- command stable if the child dies or the device sleeps.
             {
-                text_func = function()
-                    return runtime.running() and "Disconnect" or "Connect"
-                end,
-                enabled_func = function() return runtime.running() or selected ~= nil end,
+                text = "Connect",
+                enabled_func = function() return selected ~= nil and not runtime.running() end,
+                callback = start,
+            },
+            {
+                text = "Disconnect",
+                enabled_func = function() return active ~= nil or runtime.running() end,
                 callback = function()
-                    if runtime.running() then
-                        local ok, err = stop()
-                        message(ok and "Local proxy stopped." or err)
-                    else
-                        if active then
-                            UIManager:unschedule(monitor)
-                            releaseProxy()
-                        end
-                        start()
-                    end
+                    local ok, err = stop()
+                    message(ok and "Local proxy stopped." or err)
                 end,
             },
             { text = "Status", callback = function() message(status()) end },
@@ -180,7 +219,15 @@ end
 
 -- Returning true here would consume the event before other widgets receive it.
 function Xray:onSuspend()
-    if active or runtime.running() then stop() end
+    if active or runtime.running() or stopping then
+        stop()
+        notify_on_resume = stopping
+    end
+end
+
+function Xray:onResume()
+    if notify_on_resume and stopping and runtime.running() then message(last_error) end
+    notify_on_resume = false
 end
 
 Xray.onExit = Xray.onSuspend

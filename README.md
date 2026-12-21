@@ -11,7 +11,7 @@ Browse OPDS catalogs over **VLESS** or **Hysteria 2** directly from your Kindle.
 
 ## Installation
 
-1. Open [GitHub Actions](https://github.com/wellWINeo/koreader-xray/actions/workflows/ci.yml) and select the latest successful run on `main`. Under **Artifacts**, download **kindle-armv7** and extract it to get **koreader-xray-kindle-armv7.zip** and its `.sha256` file. Tagged builds also appear in [Releases](https://github.com/wellWINeo/koreader-xray/releases). To verify the ZIP on a Mac, run `shasum -a 256 -c koreader-xray-kindle-armv7.zip.sha256` in the folder containing both files.
+1. Download **[koreader-xray-kindle-armv7.zip](https://github.com/wellWINeo/koreader-xray/releases/latest/download/koreader-xray-kindle-armv7.zip)** from the [latest release](https://github.com/wellWINeo/koreader-xray/releases/latest). GitHub’s source archives omit the Xray executable. Download the matching `.sha256` file for an optional integrity check. To verify the ZIP on a Mac, run `shasum -a 256 -c koreader-xray-kindle-armv7.zip.sha256` in the folder containing both files.
 2. Exit KOReader from its menu, connect the Kindle over USB and unzip the archive on your computer. On a Mac, you can use OpenMTP for Kindles that use MTP.
 3. Open the existing `koreader` folder on your Kindle. Copy `xray.koplugin` from the archive into `plugins/` and `xray` into `settings/`. **Keep the existing `koreader`, `plugins` and `settings` folders and their contents.** For an upgrade, replace only `plugins/xray.koplugin`.
 4. Create a plain UTF-8 text file called `profiles.txt` on your computer. Paste one complete `vless://`, `hy2://` or `hysteria2://` link per line. Copy the file to the Kindle next to `profiles.example.txt`. See the [profile reference](docs/profiles.md) for examples and supported options.
@@ -56,7 +56,7 @@ If Xray exits unexpectedly, the plugin restores the previous proxy at the next s
 | --- | --- |
 | Xray is missing from the menu | Check for `koreader/plugins/xray.koplugin/main.lua`, check the plugin manager and restart KOReader. |
 | A profile is missing | Open **Status**, check the line number and review the [supported options](docs/profiles.md). Check that the filename is exactly `profiles.txt`. |
-| Xray fails to start | Check that `bin/xray` exists and matches the device architecture. If the executable bit was lost during transfer, Xray needs about 35 MB of free space in `/var/tmp` for a temporary copy. |
+| Xray fails to start | Check that `bin/xray` exists and matches the device architecture. KOReader needs access to `/proc/net/tcp` and the child process’s file descriptors to verify the listener. If the executable bit was lost during transfer, Xray needs about 35 MB of free space in `/var/tmp` for a temporary copy. |
 | Port 17890 is busy | Stop the other proxy instance. The plugin only stops its own child process. |
 | Xray is running but the catalog won’t open | Check Wi-Fi, the server, the profile link, UDP access for Hysteria 2, the device clock and HTTP CONNECT support in KOReader. Keep certificate verification enabled. |
 | The connection broke after changing KOReader’s HTTP proxy | Disconnect Xray and reconnect. KOReader’s network menu shows saved settings and can override the temporary proxy. |

@@ -1,6 +1,6 @@
 # Xray profiles in KOReader
 
-Create `settings/xray/profiles.txt` in the KOReader data directory. If the file is missing, **Tools → Xray → Status** shows the expected path. Save the file as UTF-8. Each link must fit on a single line of up to 16 KiB. Blank lines and lines starting with `#` are ignored.
+Create `settings/xray/profiles.txt` in the KOReader data directory. If the file is missing, **Tools → Xray → Status** shows the expected path. Save the file as UTF-8. Keep each line within 16 KiB, including spaces. The initial UTF-8 BOM and line endings are excluded. Blank lines and lines starting with `#` are ignored.
 
 The menu identifies each profile by its line number and protocol. The plugin ignores any label after `#` at the end of a link. If a line is skipped, check its parameters against the tables below.
 
@@ -53,7 +53,7 @@ The plugin does not support port hopping, port ranges or lists, Gecko, Realm or 
 
 The parser rejects links that disable verification with `insecure=1` or `allowInsecure=true`. The values `0` and `false` are accepted.
 
-If your server uses a self-signed certificate, obtain its SHA-256 fingerprint through a trusted channel. Enter 64 hexadecimal digits, optionally separated by colons between bytes. Use `pinSHA256` for Hysteria 2 or `pcs` for VLESS over TLS. Xray trusts the leaf certificate directly when its fingerprint matches. When the certificate changes, verify the new fingerprint and update your link.
+If your server uses a self-signed certificate, obtain its SHA-256 fingerprint through a trusted channel. Enter 64 hexadecimal digits, either without separators or with a colon between every pair of bytes. Empty and malformed fingerprints are rejected. Use `pinSHA256` for Hysteria 2 or `pcs` for VLESS over TLS. Xray trusts the leaf certificate directly when its fingerprint matches. When the certificate changes, verify the new fingerprint and update your link.
 
 ## References
 

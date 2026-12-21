@@ -1,5 +1,5 @@
 -- Parse a single share URI into an Xray-core outbound. No network or file I/O.
-local profiles = {}
+local profiles = { max_line_bytes = 16384 }
 
 -- Only messages written here may cross the URI boundary. Never echo user input.
 local function check(ok, message)
@@ -31,7 +31,7 @@ end
 local function take(params, key, default)
     local value = params[key]
     params[key] = nil
-    if not value or value == "" then return default end
+    if value == nil then return default end
     return value
 end
 
@@ -90,11 +90,24 @@ local function endpoint(server, default_port)
     return host, tonumber(port)
 end
 
+local function serverName(params, address)
+    local server = take(params, "sni", address)
+    check(valid_host(server), "Invalid server name (sni).")
+    return server
+end
+
 local function tls(params, server, hy2)
     local pin = take(params, hy2 and "pinSHA256" or "pcs")
     if pin then
-        pin = pin:gsub(":", "")
-        check(#pin == 64 and pin:match("^%x+$"), "Expected one SHA-256 certificate fingerprint in hex.")
+        local err = "Expected one SHA-256 certificate fingerprint in hex."
+        if pin:find(":", 1, true) then
+            check(#pin == 95, err)
+            for byte in (pin .. ":"):gmatch("([^:]*):") do
+                check(byte:match("^%x%x$"), err)
+            end
+            pin = pin:gsub(":", "")
+        end
+        check(#pin == 64 and pin:match("^%x+$"), err)
     end
     local settings = { serverName = server, pinnedPeerCertSha256 = pin }
     local alpn = take(params, "alpn")
@@ -163,8 +176,7 @@ local function vless(id, address, port, params)
     check(security == "tls" or security == "reality" or security == "none", "Set VLESS security to tls, reality or explicitly none.")
     stream.security = security
     if security ~= "none" then
-        local server = take(params, "sni", address)
-        check(valid_host(server), "Invalid server name (sni).")
+        local server = serverName(params, address)
         if security == "reality" then
             check(stream.network ~= "ws" and stream.network ~= "httpupgrade", "REALITY requires TCP, gRPC or XHTTP.")
             stream.realitySettings = reality(params, server)
@@ -173,6 +185,7 @@ local function vless(id, address, port, params)
         end
     end
     local flow = take(params, "flow")
+    if flow == "" then flow = nil end -- Some clients export an empty optional flow.
     if flow then
         check(flow == "xtls-rprx-vision" or flow == "xtls-rprx-vision-udp443", "Unsupported VLESS flow.")
         check(stream.network == "raw" and security ~= "none", "Vision requires TCP with TLS or REALITY.")
@@ -185,8 +198,7 @@ local function vless(id, address, port, params)
 end
 
 local function hysteria(auth, address, port, params)
-    local server = take(params, "sni", address)
-    check(valid_host(server), "Invalid server name (sni).")
+    local server = serverName(params, address)
     local stream = {
         network = "hysteria",
         security = "tls",
@@ -197,7 +209,7 @@ local function hysteria(auth, address, port, params)
     if obfs then
         check(obfs == "salamander", "Only Salamander obfuscation is supported.")
         local password = take(params, "obfs-password")
-        check(password, "Missing Salamander obfs-password.")
+        check(password and password ~= "", "Missing Salamander obfs-password.")
         stream.finalmask = { udp = { { type = "salamander", settings = { password = password } } } }
     end
     return {
@@ -208,7 +220,7 @@ local function hysteria(auth, address, port, params)
 end
 
 local function parse(uri)
-    check(type(uri) == "string" and #uri <= 16384, "Expected a URI of at most 16 KiB.")
+    check(type(uri) == "string" and #uri <= profiles.max_line_bytes, "Expected a URI of at most 16 KiB.")
     uri = uri:match("^%s*(.-)%s*$")
     check(not uri:find("%c"), "Expected one share URI per line.")
     local scheme, body = uri:match("^([%w]+)://([^#]*)")

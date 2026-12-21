@@ -98,7 +98,40 @@ function runtime.stop()
     return nil, "Xray did not stop."
 end
 
+-- A successful TCP handshake alone could be with another program that took
+-- the port between closing the probe and Xray binding its listener.
+local function ownsListener()
+    local tcp = io.open("/proc/net/tcp", "r")
+    if not tcp then return false end
+    local inode
+    local address = string.format("0100007F:%04X", port) -- 127.0.0.1, little endian
+    for line in tcp:lines() do
+        if line:find(address, 1, true) then
+            local fields = {}
+            for value in line:gmatch("%S+") do fields[#fields + 1] = value end
+            if fields[2] == address and fields[4] == "0A" then -- TCP_LISTEN
+                inode = tonumber(fields[10])
+                break
+            end
+        end
+    end
+    tcp:close()
+    if not inode or inode == 0 then return false end
+    local dir = "/proc/" .. pid .. "/fd/"
+    -- The child can exit between opening /proc/net/tcp and listing its fds.
+    local ok, iter, state = pcall(lfs.dir, dir)
+    if not ok or not iter then return false end
+    for fd in iter, state do
+        if tonumber(fd) and lfs.attributes(dir .. fd, "ino") == inode then
+            state:close()
+            return true
+        end
+    end
+    return false
+end
+
 local function ready()
+    if ffi.os == "Linux" then return ownsListener() end
     local tcp = socket.tcp()
     if not tcp then return false end
     tcp:settimeout(0.1)
@@ -115,12 +148,12 @@ function runtime.start(uri)
     if not binary or C.access(binary, C.R_OK) ~= 0 then return nil, "Missing Xray binary. Install the Kindle release ZIP." end
     local probe = socket.bind(host, port)
     if not probe then return nil, "Local port 17890 unavailable." end
-    probe:close()
 
     -- No URI in argv, shell commands, logs or named configuration files.
     local input = io.tmpfile()
     if not input or not input:write(data) or not input:seek("set", 0) then
         if input then input:close() end
+        probe:close()
         return nil, "Cannot prepare Xray configuration."
     end
     local staged
@@ -128,10 +161,12 @@ function runtime.start(uri)
         staged = stage(binary)
         if not staged then
             input:close()
+            probe:close()
             return nil, "Cannot prepare Xray executable. Check free space in /var/tmp."
         end
         binary = staged
     end
+    probe:close()
     pid = util.runInSubProcess(function() launch(binary, input) end)
     input:close()
     for _ = 1, 100 do

@@ -16,8 +16,18 @@ TARGETS = {
     "macos-arm64-v8a": "233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26",
 }
 ARM_HASH = "71ee3e29e884f7ed4bce2c1b28851db2bcf38306addc72edfbb8ec02e203caea"
+LICENSE_HASH = "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
 PLUGIN = "koreader/plugins/xray.koplugin/"
+BINARY = PLUGIN + "bin/xray"
+LICENSE = PLUGIN + "LICENSE-Xray.txt"
 MODULES = ("main.lua", "_meta.lua", "xray_profiles.lua", "xray_runtime.lua")
+
+
+def source_files():
+    files = {PLUGIN + name: ROOT / "xray.koplugin" / name for name in MODULES}
+    files[PLUGIN + "NOTICE.md"] = ROOT / "NOTICE.md"
+    files["koreader/settings/xray/profiles.example.txt"] = ROOT / "profiles.example.txt"
+    return files
 
 
 def sha(data):
@@ -56,34 +66,34 @@ def native(target):
 
 def verify(path):
     with ZipFile(path) as archive:
-        expected = {PLUGIN + name for name in (*MODULES, "bin/xray", "LICENSE-Xray.txt", "NOTICE.md")}
-        expected.add("koreader/settings/xray/profiles.example.txt")
+        sources = source_files()
+        expected = set(sources) | {BINARY, LICENSE}
         if sorted(archive.namelist()) != sorted(expected) or archive.testzip() is not None:
             raise ValueError("Invalid archive layout or CRC")
-        binary = archive.read(PLUGIN + "bin/xray")
+        binary = archive.read(BINARY)
         if sha(binary) != ARM_HASH or binary[:6] != b"\x7fELF\x01\x01" or binary[18:20] != b"\x28\x00":
             raise ValueError("Expected the pinned Linux ARM32 executable")
-        if not (archive.getinfo(PLUGIN + "bin/xray").external_attr >> 16) & 0o111:
+        if not (archive.getinfo(BINARY).external_attr >> 16) & 0o111:
             raise ValueError("Missing executable bit")
-        for name in MODULES:
-            if archive.read(PLUGIN + name) != (ROOT / "xray.koplugin" / name).read_bytes():
+        if sha(archive.read(LICENSE)) != LICENSE_HASH:
+            raise ValueError("Unexpected Xray license")
+        for name, source in sources.items():
+            if archive.read(name) != source.read_bytes():
                 raise ValueError(f"Unexpected content in {name}")
 
 
 def build():
     binary, license_text = upstream("linux-arm32-v7a")
-    files = {PLUGIN + name: (ROOT / "xray.koplugin" / name).read_bytes() for name in MODULES}
-    files[PLUGIN + "bin/xray"] = binary
-    files[PLUGIN + "LICENSE-Xray.txt"] = license_text
-    files[PLUGIN + "NOTICE.md"] = (ROOT / "NOTICE.md").read_bytes()
-    files["koreader/settings/xray/profiles.example.txt"] = (ROOT / "profiles.example.txt").read_bytes()
+    files = {name: path.read_bytes() for name, path in source_files().items()}
+    files[BINARY] = binary
+    files[LICENSE] = license_text
     DIST.mkdir(exist_ok=True)
     path = DIST / "koreader-xray-kindle-armv7.zip"
     with ZipFile(path, "w") as archive:
         for name, data in sorted(files.items()):
             info = ZipInfo(name, (2026, 1, 1, 0, 0, 0))
             info.create_system = 3
-            mode = 0o755 if name.endswith("/bin/xray") else 0o644
+            mode = 0o755 if name == BINARY else 0o644
             info.external_attr = (stat.S_IFREG | mode) << 16
             archive.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=9)
     verify(path)

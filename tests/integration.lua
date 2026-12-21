@@ -43,6 +43,23 @@ local function test()
 
     local choices = menu[1].sub_item_table_func()
     assert(#choices == 2, "both generated profiles must load")
+    if ffi.os == "Linux" then
+        -- Simulate another process claiming the port between the bind probe
+        -- and Xray startup. The sleeping child does not own this listener.
+        local util = require("ffi/util")
+        local spawn, stranger = util.runInSubProcess
+        util.runInSubProcess = function()
+            local child = spawn(function() socket.sleep(0.5) end)
+            stranger = assert(socket.bind("127.0.0.1", 17890))
+            return child
+        end
+        menu[2].callback()
+        util.runInSubProcess = spawn
+        stranger:close()
+        assert(not runtime.running() and http.PROXY == previous, "accepted an unrelated listener")
+    end
+
+    local feeds = { "<feed>vless</feed>", "<feed>hysteria</feed>" }
     for i, choice in ipairs(choices) do
         choice.callback()
         menu[2].callback()
@@ -54,13 +71,13 @@ local function test()
             sink = ltn12.sink.table(body),
         }
         assert(code == 200, "OPDS request failed: " .. tostring(code))
-        assert(table.concat(body) == "<feed>through-xray</feed>")
+        assert(table.concat(body) == feeds[i])
         local data = assert(https.request("https://opds.invalid/feed"))
-        assert(data == "<feed>through-xray</feed>")
+        assert(data == feeds[i])
         local bad, err = https.request("https://wrong.invalid/feed")
         assert(not bad and (tostring(err):find("hostname") or tostring(err):find("certificate verify failed")),
                "expected host verification error, got " .. tostring(err))
-        if i == 1 then menu[2].callback() else ui:onSuspend() end
+        if i == 1 then menu[3].callback() else ui:onSuspend() end
         assert(http.PROXY == previous and not runtime.running(), "proxy not restored")
         print("OK: " .. choice.text .. " / OPDS + LuaSec, CONNECT, TLS hostname, stop")
     end

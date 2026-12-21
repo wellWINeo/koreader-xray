@@ -66,6 +66,18 @@ assert(parse("hy2://localhost").streamSettings.hysteriaSettings.auth == "")
 assert(parse("hy2://[::ffff:192.0.2.1]:1/").settings.address == "::ffff:192.0.2.1")
 assert(parse("hy2://[::1]:65535").settings.port == 65535)
 
+-- Explicit pins must never be treated as missing or silently reformatted.
+for _, invalid in ipairs({ "", "a:" .. pin:sub(2), ":" .. pin, pin .. ":", pin:sub(1, 2) .. "::" .. pin:sub(3),
+                            string.rep("1f:", 30) .. "1f1f", pin:sub(1, 63), pin .. "00" }) do
+    reject(base .. "security=tls&pcs=" .. invalid)
+    reject("hy2://vpn.example?pinSHA256=" .. invalid)
+end
+local separated = string.rep("1f:", 31) .. "1f"
+assert(parse(base .. "security=tls&pcs=" .. separated).streamSettings.tlsSettings.pinnedPeerCertSha256 == pin)
+reject("hy2://vpn.example?alpn=")
+reject("hy2://vpn.example?obfs=salamander&obfs-password=")
+reject(base .. "security=tls&headerType=")
+reject(base .. "security=tls&encryption=")
 reject(nil)
 reject({})
 reject("hy2://" .. string.rep("a", 16384))
